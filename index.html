@@ -25446,16 +25446,6 @@ function App() {
 				}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "flex items-center gap-1.5 sm:gap-2 shrink-0",
 					children: [
-						/* @__PURE__ */ import_jsx_runtime.jsx("select", {
-							"aria-label": "Color theme",
-							value: theme,
-							onChange: (e) => setTheme(e.target.value),
-							className: "px-2.5 py-1.5 text-[12px] font-semibold rounded-md border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text)] cursor-pointer",
-							children: THEMES.map((t) => /* @__PURE__ */ import_jsx_runtime.jsx("option", {
-								value: t.id,
-								children: t.label
-							}, t.id))
-						}),
 						/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "relative",
 							children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
@@ -25493,13 +25483,6 @@ function App() {
 									className: "w-full accent-[var(--accent)] cursor-pointer"
 								})]
 							})]
-						}),
-						/* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-							type: "button",
-							onClick: handleDownloadSingleHtml,
-							title: "Download everything as a single standalone HTML file",
-							className: "hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[12px] font-semibold rounded-md border border-[var(--border)] bg-[var(--surface-muted)] text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer whitespace-nowrap",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsx(Download, { className: "w-3.5 h-3.5 text-[var(--accent)]" }), "HTML File"]
 						}),
 						/* @__PURE__ */ import_jsx_runtime.jsx("button", {
 							type: "button",
