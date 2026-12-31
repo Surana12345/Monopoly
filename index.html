@@ -22335,6 +22335,131 @@ var DeedModal = ({ tileId, game, activePlayerId, canManage, isAdmin = false, cus
 		})
 	});
 };
+// src/utils/playerId.ts
+var PLAYER_UID_KEY = "pe_player_uid_v1";
+var TAB_SESSION_KEY = "pe_tab_session_v1";
+/**
+* Explicit PeerJS configuration with multiple public STUN servers and forced WSS
+* so mobile networks, symmetric NATs, and standalone file:// copies connect reliably.
+*/
+var PEER_CONFIG = {
+	host: "0.peerjs.com",
+	port: 443,
+	path: "/",
+	secure: true,
+	pingInterval: 5e3,
+	debug: 0,
+	config: {
+		iceServers: [
+			{ urls: "stun:stun.l.google.com:19302" },
+			{ urls: "stun:stun1.l.google.com:19302" },
+			{ urls: "stun:stun2.l.google.com:19302" },
+			{ urls: "stun:stun3.l.google.com:19302" },
+			{ urls: "stun:stun4.l.google.com:19302" },
+			{ urls: "stun:stun.cloudflare.com:3478" }
+		],
+		iceCandidatePoolSize: 4
+	}
+};
+function normalizeRoomCode(raw) {
+	return String(raw || "").replace(/[^a-zA-Z0-9]/g, "").toUpperCase().slice(0, 6);
+}
+function randomHex(byteCount) {
+	const bytes = new Uint8Array(byteCount);
+	if (typeof crypto !== "undefined" && crypto.getRandomValues) crypto.getRandomValues(bytes);
+	else for (let i = 0; i < byteCount; i++) bytes[i] = Math.floor(Math.random() * 256);
+	return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("").toUpperCase();
+}
+function formatPlayerUid(hex8) {
+	const clean = hex8.replace(/[^A-F0-9]/gi, "").toUpperCase().padEnd(8, "0").slice(0, 8);
+	return `PE-${clean.slice(0, 4)}-${clean.slice(4, 8)}`;
+}
+function isValidPlayerUid(uid) {
+	return /^PE-[A-F0-9]{4}-[A-F0-9]{4}$/i.test(String(uid || "").trim());
+}
+function getOrCreateIdentity(persistentStore, tabStore) {
+	const ls = persistentStore ?? (typeof localStorage !== "undefined" ? localStorage : void 0);
+	const ss = tabStore ?? (typeof sessionStorage !== "undefined" ? sessionStorage : void 0);
+	let uid = "";
+	try {
+		const raw = ls?.getItem(PLAYER_UID_KEY);
+		if (raw && isValidPlayerUid(raw)) uid = raw.toUpperCase();
+	} catch {}
+	if (!uid) {
+		uid = formatPlayerUid(randomHex(4));
+		try {
+			ls?.setItem(PLAYER_UID_KEY, uid);
+		} catch {}
+	}
+	let tabId = "";
+	try {
+		const rawTab = ss?.getItem(TAB_SESSION_KEY);
+		if (rawTab && /^[A-F0-9]{12}$/i.test(rawTab)) tabId = rawTab.toUpperCase();
+	} catch {}
+	if (!tabId) {
+		tabId = randomHex(6);
+		try {
+			ss?.setItem(TAB_SESSION_KEY, tabId);
+		} catch {}
+	}
+	return {
+		uid,
+		token: `${uid}::${tabId}`
+	};
+}
+function makeUniqueDisplayName(baseName, existingNames) {
+	const taken = new Set(existingNames.map((n) => n.trim().toLowerCase()));
+	const clean = baseName.trim().slice(0, 14) || "Player";
+	if (!taken.has(clean.toLowerCase())) return clean;
+	for (let n = 2; n <= 99; n++) {
+		const suffix = ` (${n})`;
+		const candidate = `${clean.slice(0, Math.max(1, 14 - suffix.length))}${suffix}`;
+		if (!taken.has(candidate.toLowerCase())) return candidate;
+	}
+	return `${clean.slice(0, 10)}-${randomHex(1)}`;
+}
+/**
+* Strict 1-ID <-> 1-Seat resolution.
+* Never allows two different IDs/tabs to hijack or share the same player seat by name.
+*/
+function resolveSeatJoin(seats, incoming, opts) {
+	const maxSeats = opts.maxSeats ?? 8;
+	const cleanName = String(incoming.name || "").trim().slice(0, 14);
+	const uid = String(incoming.uid || "").trim().toUpperCase();
+	const token = String(incoming.token || "").trim().slice(0, 64);
+	if (!cleanName) return {
+		action: "reject",
+		reason: "Enter your name before joining."
+	};
+	if (!isValidPlayerUid(uid) || token.length < 16 || !token.startsWith(`${uid}::`)) return {
+		action: "reject",
+		reason: "Invalid player ID. Refresh the page and try again."
+	};
+	const exactIdx = seats.findIndex((s) => !s.bot && s.token === token);
+	if (exactIdx === 0) return {
+		action: "reject",
+		reason: "This tab is already hosting this room. Join from another device or tab."
+	};
+	if (exactIdx > 0) return {
+		action: "reconnect",
+		seatIdx: exactIdx,
+		replaceExisting: !!opts.hasActiveConnForSeat?.(exactIdx)
+	};
+	if (opts.gameStarted) return {
+		action: "reject",
+		reason: "This match has already started."
+	};
+	if (seats.length >= maxSeats) return {
+		action: "reject",
+		reason: "Room is full (max 8 players)."
+	};
+	return {
+		action: "join",
+		name: makeUniqueDisplayName(cleanName, seats.map((s) => s.name)),
+		uid,
+		token
+	};
+}
 // src/components/HomeScreen.tsx
 var THEME_TRIOS = {
 	cars: [
@@ -22394,7 +22519,7 @@ var THEME_TRIOS = {
 		}
 	]
 };
-var HomeScreen = ({ locals, opts, theme, hostName, hostColor, hostAvatar, joinCode, joinName, joinColor, joinAvatar, busy, onWeb, localResumeMeta, hostResumeCode, onChangeTheme, onChangeLocals, onAddLocal, onChangeOpts, onChangeHost, onChangeJoin, onStartLocal, onQuickPlay, onResumeLocal, onDiscardLocal, onCreateOnline, onResumeOnline, onJoinOnline, initialTab = "local" }) => {
+var HomeScreen = ({ locals, opts, theme, hostName, hostColor, hostAvatar, joinCode, joinName, joinColor, joinAvatar, busy, onWeb, playerUid, onCopyPlayerId, localResumeMeta, hostResumeCode, onChangeTheme, onChangeLocals, onAddLocal, onChangeOpts, onChangeHost, onChangeJoin, onStartLocal, onQuickPlay, onResumeLocal, onDiscardLocal, onCreateOnline, onResumeOnline, onJoinOnline, initialTab = "local" }) => {
 	const [tab, setTab] = import_react.useState(initialTab);
 	const [editing, setEditing] = import_react.useState(null);
 	const activePicker = (() => {
@@ -22657,6 +22782,24 @@ var HomeScreen = ({ locals, opts, theme, hostName, hostColor, hostAvatar, joinCo
 									children: "Online rooms require an HTTPS/HTTP origin. Solo / Local mode works offline anytime."
 								}),
 								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+											className: "text-[11.5px] font-semibold text-[var(--muted)]",
+											children: "Your unique Player ID (no login needed)"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+											className: "font-mono-num text-[14.5px] font-bold text-[var(--text)] tracking-wider",
+											children: playerUid
+										})]
+									}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+										type: "button",
+										onClick: onCopyPlayerId,
+										className: "inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-bold rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "w-3.5 h-3.5" }), "Copy ID"]
+									})]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 									className: "flex items-center gap-4",
 									children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
 										type: "button",
@@ -22706,56 +22849,79 @@ var HomeScreen = ({ locals, opts, theme, hostName, hostColor, hostAvatar, joinCo
 						}),
 						tab === "join" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "space-y-5",
-							children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-								className: "grid grid-cols-1 sm:grid-cols-[190px_1fr] gap-4",
-								children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
-									className: "block text-[14.5px] font-semibold text-[var(--muted)] mb-1.5",
-									children: "Room code"
-								}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-									maxLength: 6,
-									value: joinCode,
-									placeholder: "ABC123",
-									onChange: (e) => onChangeJoin(e.target.value.toUpperCase(), joinName, joinColor, joinAvatar),
-									className: "w-full px-4 py-3 font-mono-num text-[18px] font-bold tracking-[0.2em] uppercase rounded-xl border border-[var(--border-strong)] bg-[var(--surface-muted)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
-								})] }), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "flex items-end gap-3",
-									children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+							children: [
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl border border-[var(--border)] bg-[var(--surface-muted)]",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "min-w-0",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+											className: "text-[11.5px] font-semibold text-[var(--muted)]",
+											children: "Your unique Player ID (no login needed)"
+										}), /* @__PURE__ */ import_jsx_runtime.jsx("div", {
+											className: "font-mono-num text-[14.5px] font-bold text-[var(--text)] tracking-wider",
+											children: playerUid
+										})]
+									}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
 										type: "button",
-										onClick: () => setEditing({ kind: "join" }),
-										className: "cursor-pointer rounded-xl shrink-0 border border-[var(--border-strong)] bg-[var(--surface-muted)] p-1 mb-0.5",
-										title: "Customize your avatar and color",
-										children: joinAvatar.image ? /* @__PURE__ */ import_jsx_runtime.jsx(Avatar, {
-											name: joinName || "Guest",
-											color: joinColor,
-											avatar: joinAvatar,
-											size: 46
-										}) : /* @__PURE__ */ import_jsx_runtime.jsx(Figure3D, {
-											style: joinAvatar.style,
-											color: joinColor,
-											name: joinName || "G",
-											size: 48
-										})
-									}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-										className: "flex-1 min-w-0",
-										children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
-											className: "block text-[14.5px] font-semibold text-[var(--muted)] mb-1.5",
-											children: "Your player name"
-										}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
-											maxLength: 14,
-											value: joinName,
-											placeholder: "Enter your name",
-											onChange: (e) => onChangeJoin(joinCode, e.target.value, joinColor, joinAvatar),
-											className: "w-full px-4 py-3 text-[17px] font-bold rounded-xl border border-[var(--border-strong)] bg-[var(--surface-muted)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+										onClick: onCopyPlayerId,
+										className: "inline-flex items-center gap-1.5 px-3 py-1.5 text-[12px] font-bold rounded-lg border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] hover:bg-[var(--surface-hover)] cursor-pointer shrink-0",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "w-3.5 h-3.5" }), "Copy ID"]
+									})]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+									className: "grid grid-cols-1 sm:grid-cols-[190px_1fr] gap-4",
+									children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", { children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
+										className: "block text-[14.5px] font-semibold text-[var(--muted)] mb-1.5",
+										children: "Room code"
+									}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+										value: joinCode,
+										placeholder: "ABC123",
+										autoCapitalize: "characters",
+										autoCorrect: "off",
+										spellCheck: false,
+										onChange: (e) => onChangeJoin(normalizeRoomCode(e.target.value), joinName, joinColor, joinAvatar),
+										className: "w-full px-4 py-3 font-mono-num text-[18px] font-bold tracking-[0.2em] uppercase rounded-xl border border-[var(--border-strong)] bg-[var(--surface-muted)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+									})] }), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+										className: "flex items-end gap-3",
+										children: [/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+											type: "button",
+											onClick: () => setEditing({ kind: "join" }),
+											className: "cursor-pointer rounded-xl shrink-0 border border-[var(--border-strong)] bg-[var(--surface-muted)] p-1 mb-0.5",
+											title: "Customize your avatar and color",
+											children: joinAvatar.image ? /* @__PURE__ */ import_jsx_runtime.jsx(Avatar, {
+												name: joinName || "Guest",
+												color: joinColor,
+												avatar: joinAvatar,
+												size: 46
+											}) : /* @__PURE__ */ import_jsx_runtime.jsx(Figure3D, {
+												style: joinAvatar.style,
+												color: joinColor,
+												name: joinName || "G",
+												size: 48
+											})
+										}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+											className: "flex-1 min-w-0",
+											children: [/* @__PURE__ */ import_jsx_runtime.jsx("label", {
+												className: "block text-[14.5px] font-semibold text-[var(--muted)] mb-1.5",
+												children: "Your player name"
+											}), /* @__PURE__ */ import_jsx_runtime.jsx("input", {
+												maxLength: 14,
+												value: joinName,
+												placeholder: "Enter your name",
+												onChange: (e) => onChangeJoin(joinCode, e.target.value, joinColor, joinAvatar),
+												className: "w-full px-4 py-3 text-[17px] font-bold rounded-xl border border-[var(--border-strong)] bg-[var(--surface-muted)] text-[var(--text)] focus:outline-none focus:border-[var(--accent)]"
+											})]
 										})]
 									})]
-								})]
-							}), /* @__PURE__ */ import_jsx_runtime.jsx("button", {
-								type: "button",
-								disabled: busy,
-								onClick: onJoinOnline,
-								className: "pe-btn-primary w-full py-4 text-[17px] font-extrabold rounded-xl disabled:opacity-50 cursor-pointer",
-								children: busy ? "Connecting..." : "Join Room"
-							})]
+								}),
+								/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+									type: "button",
+									disabled: busy,
+									onClick: onJoinOnline,
+									className: "pe-btn-primary w-full py-4 text-[17px] font-extrabold rounded-xl disabled:opacity-50 cursor-pointer",
+									children: busy ? "Connecting..." : "Join Room"
+								})
+							]
 						}),
 						tab !== "join" && /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 							className: "mt-7 pt-6 border-t border-[var(--border)]",
@@ -23000,7 +23166,7 @@ var ActionBurstFX = ({ callout }) => {
 	}, active.id);
 };
 // src/components/LobbyScreen.tsx
-var LobbyScreen = ({ lobby, isHost, me, onWeb, onCopyCode, onCopyLink, onAddBot, onCycleBotLevel, onRemoveSeat, onToggleReady, onStart, onUpdateAppearance }) => {
+var LobbyScreen = ({ lobby, isHost, me, onWeb, playerUid, roomThemeLabel, onCopyCode, onCopyLink, onCopyPlayerId, onAddBot, onCycleBotLevel, onRemoveSeat, onToggleReady, onStart, onUpdateAppearance }) => {
 	const [avatarOpen, setAvatarOpen] = import_react.useState(false);
 	const mySeat = lobby.seats[me];
 	const canStart = lobby.seats.length >= 2 && lobby.seats.every((s) => s.ready);
@@ -23023,6 +23189,34 @@ var LobbyScreen = ({ lobby, isHost, me, onWeb, onCopyCode, onCopyLink, onAddBot,
 				/* @__PURE__ */ import_jsx_runtime.jsx("div", {
 					className: "rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--surface-muted)] py-4 text-center font-mono-num text-[28px] font-semibold tracking-[0.26em] text-[var(--accent)] pl-[0.26em]",
 					children: lobby.code
+				}),
+				/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+					className: "flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border border-[var(--border)] bg-[var(--surface-muted)] text-[11.5px]",
+					children: [/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+						className: "flex items-center gap-1.5 min-w-0",
+						children: [
+							/* @__PURE__ */ import_jsx_runtime.jsx("span", {
+								className: "text-[var(--muted)]",
+								children: "Your ID:"
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("code", {
+								className: "font-mono-num font-bold text-[var(--text)]",
+								children: playerUid
+							}),
+							/* @__PURE__ */ import_jsx_runtime.jsx("button", {
+								type: "button",
+								onClick: onCopyPlayerId,
+								className: "text-[var(--accent)] hover:underline cursor-pointer font-semibold",
+								children: "Copy"
+							})
+						]
+					}), /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+						className: "text-[var(--muted)] shrink-0",
+						children: ["Theme: ", /* @__PURE__ */ import_jsx_runtime.jsx("strong", {
+							className: "text-[var(--text)]",
+							children: roomThemeLabel
+						})]
+					})]
 				}),
 				/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 					className: "flex flex-wrap items-center justify-center gap-2",
@@ -23085,8 +23279,15 @@ var LobbyScreen = ({ lobby, isHost, me, onWeb, onCopyCode, onCopyLink, onAddBot,
 										})
 									]
 								}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-									className: "text-[11px] text-[var(--muted)]",
-									children: [s.ready ? "Ready" : "Waiting", !s.online && !s.bot ? " · Offline" : ""]
+									className: "text-[11px] text-[var(--muted)] flex flex-wrap items-center gap-x-1.5",
+									children: [
+										/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: s.ready ? "Ready" : "Waiting" }),
+										!s.online && !s.bot && /* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "· Offline" }),
+										!s.bot && s.uid && /* @__PURE__ */ import_jsx_runtime.jsxs("span", {
+											className: "font-mono-num opacity-80",
+											children: ["· ", s.uid]
+										})
+									]
 								})]
 							})]
 						}), isHost && i > 0 && /* @__PURE__ */ import_jsx_runtime.jsx("button", {
@@ -24229,11 +24430,11 @@ var TradeModal = ({ open, game, mode, myPlayerId, initialCounter = null, onClose
 	});
 };
 // src/App.tsx
-var PEER_PREFIX = "property-empire-v6-";
+var PEER_PREFIX = "property-empire-v7-";
 var BID_MS = 5500;
 var OPEN_MS = 1e4;
+var MAX_JOIN_RETRIES = 4;
 var onWeb = () => typeof location !== "undefined" && (location.protocol === "https:" || location.protocol === "http:");
-var randomId = () => Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("");
 var randomCode = () => Array.from(crypto.getRandomValues(/* @__PURE__ */ new Uint8Array(6)), (b) => "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"[b % 32]).join("");
 var DEFAULT_OPTS = {
 	preset: "world",
@@ -24391,6 +24592,10 @@ function App() {
 	const burstSeqRef = import_react.useRef(0);
 	const themeRef = import_react.useRef(theme);
 	themeRef.current = theme;
+	const identityRef = import_react.useRef(null);
+	if (!identityRef.current) identityRef.current = getOrCreateIdentity();
+	const myIdentity = identityRef.current;
+	const personalThemeRef = import_react.useRef(theme);
 	const modeRef = import_react.useRef(null);
 	const gameRef = import_react.useRef(null);
 	const seatsRef = import_react.useRef([]);
@@ -24426,7 +24631,41 @@ function App() {
 	}, []);
 	import_react.useEffect(() => {
 		document.body.dataset.theme = theme;
+		if (modeRef.current === "client") return;
+		personalThemeRef.current = theme;
 		store.set("pe_theme_v8", theme);
+		if (modeRef.current === "host") {
+			connsRef.current.forEach((_, conn) => {
+				sendMsg(conn, {
+					t: "theme",
+					theme
+				});
+			});
+			if (seatsRef.current.length > 0) {
+				const snap = {
+					code: codeRef.current,
+					started: !!gameRef.current,
+					theme,
+					seats: seatsRef.current.map((s) => ({
+						name: s.name,
+						color: s.color,
+						bot: s.bot,
+						avatar: s.avatar,
+						uid: s.uid,
+						ready: s.ready,
+						online: s.online
+					}))
+				};
+				setLobby(snap);
+				store.set("pe_host_v6", {
+					code: codeRef.current,
+					seats: seatsRef.current,
+					G: gameRef.current,
+					opts: optsRef.current,
+					theme
+				});
+			}
+		}
 	}, [theme]);
 	import_react.useEffect(() => {
 		setAudioPrefs(muted, volume);
@@ -24635,17 +24874,20 @@ function App() {
 	const lobbyData = import_react.useCallback(() => ({
 		code: codeRef.current,
 		started: !!gameRef.current,
+		theme: themeRef.current,
 		seats: seatsRef.current.map((s) => ({
 			name: s.name,
 			color: s.color,
 			bot: s.bot,
 			avatar: s.avatar,
+			uid: s.uid,
 			ready: s.ready,
 			online: s.online
 		}))
 	}), []);
 	const broadcastHost = import_react.useCallback(() => {
 		const snap = lobbyData();
+		const roomTheme = themeRef.current;
 		setLobby(snap);
 		const G = gameRef.current;
 		if (G) {
@@ -24655,6 +24897,7 @@ function App() {
 				sendMsg(conn, {
 					t: "state",
 					you: info.seat,
+					theme: roomTheme,
 					lobby: snap,
 					G: clone,
 					left: clone.auction ? Math.max(0, aucEndRef.current - Date.now()) : 0
@@ -24664,7 +24907,8 @@ function App() {
 				code: codeRef.current,
 				seats: seatsRef.current,
 				G: clone,
-				opts: optsRef.current
+				opts: optsRef.current,
+				theme: roomTheme
 			});
 			setGame(clone);
 			applyVisualEffects(clone);
@@ -24674,6 +24918,7 @@ function App() {
 				sendMsg(conn, {
 					t: "state",
 					you: info.seat,
+					theme: roomTheme,
 					lobby: snap,
 					G: null,
 					left: 0
@@ -24683,7 +24928,8 @@ function App() {
 				code: codeRef.current,
 				seats: seatsRef.current,
 				G: null,
-				opts: optsRef.current
+				opts: optsRef.current,
+				theme: roomTheme
 			});
 		}
 	}, [
@@ -24777,6 +25023,7 @@ function App() {
 		hostConnRef.current = null;
 		connsRef.current = /* @__PURE__ */ new Map();
 		if (p) setTimeout(() => p.destroy(), 120);
+		const wasClient = modeRef.current === "client";
 		modeRef.current = null;
 		gameRef.current = null;
 		seatsRef.current = [];
@@ -24798,6 +25045,7 @@ function App() {
 		setSummaryOpen(false);
 		setSpotlightVisible(false);
 		setDiceRolling(false);
+		if (wasClient) setTheme(personalThemeRef.current);
 	}, []);
 	const leaveMatch = import_react.useCallback((announce = true) => {
 		if (announce) {
@@ -24847,15 +25095,15 @@ function App() {
 		return PLAYER_COLORS.find((c) => !used.includes(c.toLowerCase())) || PLAYER_COLORS[0];
 	};
 	const openHostPeer = import_react.useCallback((triesNewCode, resume) => {
-		const pr = new $dd0187d7f28e386f$export$2e2bcd8739ae039(PEER_PREFIX + codeRef.current);
+		const pr = new $dd0187d7f28e386f$export$2e2bcd8739ae039(PEER_PREFIX + codeRef.current, PEER_CONFIG);
 		peerRef.current = pr;
 		let opened = false;
 		const watchdog = window.setTimeout(() => {
 			if (peerRef.current === pr && !opened) {
 				leaveMatch(false);
-				toast("Connection timed out. Try again or play locally.");
+				toast("Connection timed out. Check internet or try Solo / Local mode.");
 			}
-		}, 15e3);
+		}, 18e3);
 		pr.on("open", () => {
 			if (peerRef.current !== pr) return;
 			opened = true;
@@ -24864,6 +25112,12 @@ function App() {
 			startBeat();
 			broadcastHost();
 			setScreen(gameRef.current ? "game" : "lobby");
+		});
+		pr.on("disconnected", () => {
+			if (peerRef.current !== pr || pr.destroyed) return;
+			try {
+				pr.reconnect();
+			} catch {}
 		});
 		pr.on("connection", (conn) => {
 			conn.on("data", (raw) => {
@@ -24876,70 +25130,96 @@ function App() {
 						t: "reject",
 						why
 					});
-					setTimeout(() => conn.close(), 500);
+					setTimeout(() => conn.close(), 450);
 				};
 				if (m.t === "hello") {
 					if (info) return;
-					const nm = cleanName(String(m.name || ""));
-					const tk = String(m.token || "").slice(0, 40);
-					if (!nm) return reject("Enter a name.");
-					const av = m.avatar || {
-						style: "monogram",
-						image: null
-					};
-					let seatIdx = seatsRef.current.findIndex((s, k) => k > 0 && !s.bot && s.token === tk);
-					if (seatIdx < 0) {
-						const same = seatsRef.current.findIndex((s) => s.name.toLowerCase() === nm.toLowerCase());
-						if (same >= 0) {
-							if (!gameRef.current || seatsRef.current[same].online || seatsRef.current[same].bot || same === 0) return reject("Name already taken.");
-							seatIdx = same;
-							seatsRef.current[seatIdx].token = tk;
-						} else {
-							if (gameRef.current) return reject("Match already in progress.");
-							if (seatsRef.current.length >= 8) return reject("Room is full.");
-							seatsRef.current.push({
-								name: nm,
-								color: freeColor(cleanColor(String(m.color || "")) || void 0),
-								avatar: {
-									style: av.style || "monogram",
-									image: av.image || null
-								},
-								bot: false,
-								token: tk,
-								ready: false,
-								online: true
+					const res = resolveSeatJoin(seatsRef.current, {
+						name: cleanName(String(m.name || "")),
+						uid: String(m.uid || ""),
+						token: String(m.token || "")
+					}, {
+						gameStarted: !!gameRef.current,
+						maxSeats: 8,
+						hasActiveConnForSeat: (seatIdx) => {
+							let active = false;
+							connsRef.current.forEach((ci, c) => {
+								if (ci.seat === seatIdx && c !== conn && c.open) active = true;
 							});
-							seatIdx = seatsRef.current.length - 1;
+							return active;
 						}
+					});
+					if (res.action === "reject") return reject(res.reason);
+					let seatIdx = -1;
+					let boundUid = "";
+					let boundToken = "";
+					if (res.action === "reconnect") {
+						seatIdx = res.seatIdx;
+						const existingSeat = seatsRef.current[seatIdx];
+						boundUid = existingSeat.uid || String(m.uid || "").toUpperCase();
+						boundToken = existingSeat.token;
+						connsRef.current.forEach((ci, oldConn) => {
+							if (oldConn !== conn && ci.seat === seatIdx) {
+								sendMsg(oldConn, { t: "replaced" });
+								connsRef.current.delete(oldConn);
+								try {
+									oldConn.close();
+								} catch {}
+							}
+						});
+						existingSeat.online = true;
+					} else {
+						const av = m.avatar || {
+							style: "monogram",
+							image: null
+						};
+						seatsRef.current.push({
+							name: res.name,
+							color: freeColor(cleanColor(String(m.color || "")) || void 0),
+							avatar: {
+								style: av.style || "monogram",
+								image: av.image || null
+							},
+							bot: false,
+							token: res.token,
+							uid: res.uid,
+							ready: false,
+							online: true
+						});
+						seatIdx = seatsRef.current.length - 1;
+						boundUid = res.uid;
+						boundToken = res.token;
 					}
 					connsRef.current.set(conn, {
 						seat: seatIdx,
+						uid: boundUid,
+						token: boundToken,
 						seen: Date.now()
 					});
-					seatsRef.current[seatIdx].online = true;
 					broadcastHost();
 					return;
 				}
-				if (!info) return;
+				if (!info || info.seat <= 0) return;
+				const seat = seatsRef.current[info.seat];
+				if (!seat || seat.bot || seat.token !== info.token) return reject("Seat ownership mismatch. Please rejoin the room.");
 				if (m.t === "appearance") {
-					const s = seatsRef.current[info.seat];
 					const c = cleanColor(String(m.color || ""));
 					const av = m.avatar;
-					if (s && c && !seatsRef.current.some((x, i) => i !== info.seat && x.color.toLowerCase() === c)) {
-						s.color = c;
-						if (av) s.avatar = {
+					if (c && !seatsRef.current.some((x, i) => i !== info.seat && x.color.toLowerCase() === c)) {
+						seat.color = c;
+						if (av) seat.avatar = {
 							style: av.style || "monogram",
 							image: av.image || null
 						};
 						if (gameRef.current?.players[info.seat]) {
-							gameRef.current.players[info.seat].color = s.color;
-							gameRef.current.players[info.seat].avatar = s.avatar;
+							gameRef.current.players[info.seat].color = seat.color;
+							gameRef.current.players[info.seat].avatar = seat.avatar;
 							gameRef.current.ver++;
 						}
 						broadcastHost();
 					}
 				} else if (m.t === "ready" && !gameRef.current) {
-					seatsRef.current[info.seat].ready = !!m.v;
+					seat.ready = !!m.v;
 					broadcastHost();
 				} else if (m.t === "act" && gameRef.current) {
 					const err = Engine.act(gameRef.current, info.seat, m.a);
@@ -24949,21 +25229,24 @@ function App() {
 					});
 					else broadcastHost();
 				} else if (m.t === "chat") relayChat(info.seat, String(m.text || ""));
-				else if (m.t === "bye") {
+				else if (m.t === "softdc") {
 					connsRef.current.delete(conn);
-					const s = seatsRef.current[info.seat];
-					if (s) {
-						if (gameRef.current) {
-							s.online = false;
-							addChat("", `${s.name} left.`);
-						} else {
-							seatsRef.current.splice(info.seat, 1);
-							connsRef.current.forEach((i) => {
-								if (i.seat > info.seat) i.seat--;
-							});
-						}
+					if (gameRef.current) {
+						seat.online = false;
 						broadcastHost();
 					}
+				} else if (m.t === "bye") {
+					connsRef.current.delete(conn);
+					if (gameRef.current) {
+						seat.online = false;
+						addChat("", `${seat.name} left.`);
+					} else {
+						seatsRef.current.splice(info.seat, 1);
+						connsRef.current.forEach((i) => {
+							if (i.seat > info.seat) i.seat--;
+						});
+					}
+					broadcastHost();
 					conn.close();
 				}
 			});
@@ -24996,7 +25279,7 @@ function App() {
 			} else if (!opened) {
 				window.clearTimeout(watchdog);
 				leaveMatch(false);
-				toast("Online room error. Try Solo / Local mode.");
+				toast("Online room error. Check internet or try Solo / Local mode.");
 			}
 		});
 	}, [
@@ -25022,8 +25305,14 @@ function App() {
 		if (resumeData) {
 			codeRef.current = resumeData.code;
 			setRoomCode(resumeData.code);
+			if (resumeData.theme) {
+				themeRef.current = resumeData.theme;
+				setTheme(resumeData.theme);
+			}
 			seatsRef.current = resumeData.seats.map((s, i) => ({
 				...s,
+				uid: i === 0 ? myIdentity.uid : s.uid,
+				token: i === 0 ? myIdentity.token : s.token,
 				online: i === 0 || !!s.bot
 			}));
 			gameRef.current = resumeData.G;
@@ -25038,7 +25327,8 @@ function App() {
 				color: hostColor,
 				avatar: hostAvatar,
 				bot: false,
-				token: "host",
+				token: myIdentity.token,
+				uid: myIdentity.uid,
 				ready: true,
 				online: true
 			}];
@@ -25048,38 +25338,76 @@ function App() {
 	const connectClientPeer = import_react.useCallback(() => {
 		const info = joinInfoRef.current;
 		if (!info) return;
-		const pr = new $dd0187d7f28e386f$export$2e2bcd8739ae039();
+		if (retryRef.current) {
+			window.clearTimeout(retryRef.current);
+			retryRef.current = null;
+		}
+		const prevPeer = peerRef.current;
+		if (prevPeer && !prevPeer.destroyed) try {
+			prevPeer.destroy();
+		} catch {}
+		const pr = new $dd0187d7f28e386f$export$2e2bcd8739ae039(PEER_CONFIG);
 		peerRef.current = pr;
-		const watchdog = window.setTimeout(() => {
-			if (peerRef.current === pr && !hostConnRef.current?.open) {
+		let settled = false;
+		const scheduleRetry = (reason) => {
+			if (settled || modeRef.current !== "client" || peerRef.current !== pr) return;
+			settled = true;
+			window.clearTimeout(watchdog);
+			if (info.tries < MAX_JOIN_RETRIES) {
+				info.tries += 1;
+				const waitMs = Math.min(4e3, 900 + info.tries * 750);
+				toast(`Searching for room ${codeRef.current} (${info.tries + 1}/5)...`);
+				retryRef.current = window.setTimeout(() => {
+					if (modeRef.current === "client") connectClientPeer();
+				}, waitMs);
+			} else {
+				toast(reason);
 				leaveMatch(false);
-				toast("Could not reach host.");
 			}
-		}, 12e3);
+		};
+		const watchdog = window.setTimeout(() => {
+			if (peerRef.current === pr && !hostConnRef.current?.open) scheduleRetry(`Could not reach room ${codeRef.current}. Ask host to confirm the room is open.`);
+		}, 9e3);
 		pr.on("open", () => {
 			if (peerRef.current !== pr) return;
-			const conn = pr.connect(PEER_PREFIX + codeRef.current, { reliable: true });
+			const conn = pr.connect(PEER_PREFIX + codeRef.current, {
+				reliable: true,
+				serialization: "json"
+			});
 			hostConnRef.current = conn;
 			conn.on("open", () => {
+				if (peerRef.current !== pr) return;
+				settled = true;
 				window.clearTimeout(watchdog);
 				lastSeenRef.current = Date.now();
 				sendMsg(conn, {
 					t: "hello",
-					...info
+					name: info.name,
+					color: info.color,
+					avatar: info.avatar,
+					uid: info.uid,
+					token: info.token
 				});
 				startBeat();
 			});
 			conn.on("data", (raw) => {
 				const m = raw;
 				lastSeenRef.current = Date.now();
-				if (m.t === "state") {
+				if (m.t === "theme") {
+					const nextTheme = m.theme;
+					if (nextTheme === "cars" || nextTheme === "anime" || nextTheme === "heroes" || nextTheme === "festival") setTheme(nextTheme);
+				} else if (m.t === "state") {
 					if (!info.joined) {
 						info.joined = true;
+						info.tries = 0;
 						setNetBusy(false);
 					}
+					const snap = m.lobby;
+					const hostTheme = m.theme ?? snap?.theme;
+					if (hostTheme === "cars" || hostTheme === "anime" || hostTheme === "heroes" || hostTheme === "festival") setTheme(hostTheme);
 					meRef.current = m.you;
 					setMe(m.you);
-					setLobby(m.lobby);
+					setLobby(snap);
 					const nextG = m.G;
 					gameRef.current = nextG;
 					if (nextG) {
@@ -25089,6 +25417,9 @@ function App() {
 						applyVisualEffects(nextG);
 						setScreen("game");
 					} else setScreen("lobby");
+				} else if (m.t === "replaced") {
+					toast("Your player session moved to another window.");
+					leaveMatch(false);
 				} else if (m.t === "reject") {
 					toast(String(m.why || "Rejected by host."));
 					leaveMatch(false);
@@ -25100,15 +25431,16 @@ function App() {
 				}
 			});
 			conn.on("close", () => {
-				if (modeRef.current === "client") toast("Disconnected from room.");
+				if (modeRef.current === "client" && peerRef.current === pr && info.joined) toast("Disconnected from room.");
+			});
+			conn.on("error", () => {
+				if (!info.joined) scheduleRetry(`Room ${codeRef.current} not found. Verify the code and try again.`);
 			});
 		});
 		pr.on("error", (err) => {
-			if (err.type === "peer-unavailable") {
-				window.clearTimeout(watchdog);
-				toast(`Room ${codeRef.current} not found.`);
-				leaveMatch(false);
-			}
+			if (peerRef.current !== pr) return;
+			if (err.type === "peer-unavailable") scheduleRetry(`Room ${codeRef.current} not found. Make sure the host has created it and stays online.`);
+			else if (!info.joined && err.type !== "webrtc") scheduleRetry("Network blocked the connection. Try switching Wi-Fi or mobile data.");
 		});
 	}, [
 		addChat,
@@ -25119,7 +25451,7 @@ function App() {
 		toast
 	]);
 	const handleJoinRoom = () => {
-		const c = joinCode.trim().toUpperCase();
+		const c = normalizeRoomCode(joinCode);
 		const nm = cleanName(joinName);
 		if (!/^[A-Z0-9]{6}$/.test(c)) {
 			toast("Enter the 6-character room code.");
@@ -25129,19 +25461,21 @@ function App() {
 			toast("Enter your name.");
 			return;
 		}
+		const prevTheme = themeRef.current;
 		teardown();
+		personalThemeRef.current = prevTheme;
 		setNetBusy(true);
 		modeRef.current = "client";
 		setMode("client");
 		codeRef.current = c;
 		setRoomCode(c);
-		const token = store.get(`pe_token_${c}`, sessionStorage) || randomId();
-		store.set(`pe_token_${c}`, token, sessionStorage);
+		setJoinCode(c);
 		joinInfoRef.current = {
 			name: nm,
 			color: joinColor,
 			avatar: joinAvatar,
-			token,
+			uid: myIdentity.uid,
+			token: myIdentity.token,
 			joined: false,
 			tries: 0
 		};
@@ -25521,6 +25855,8 @@ function App() {
 						joinAvatar,
 						busy: netBusy,
 						onWeb: onWeb(),
+						playerUid: myIdentity.uid,
+						onCopyPlayerId: () => copyText(myIdentity.uid),
 						localResumeMeta,
 						hostResumeCode,
 						initialTab: initialHomeTab,
@@ -25593,8 +25929,11 @@ function App() {
 						isHost: mode === "host",
 						me,
 						onWeb: onWeb(),
+						playerUid: myIdentity.uid,
+						roomThemeLabel: THEME_MAP[lobby.theme || theme].label,
 						onCopyCode: () => copyText(roomCode),
 						onCopyLink: () => copyText(`${location.href.split(/[?#]/)[0]}?room=${roomCode}`),
+						onCopyPlayerId: () => copyText(myIdentity.uid),
 						onAddBot: () => {
 							if (modeRef.current !== "host" || seatsRef.current.length >= 8) return;
 							const used = seatsRef.current.map((s) => s.name.toLowerCase());
@@ -25607,7 +25946,7 @@ function App() {
 									image: null
 								},
 								bot: "normal",
-								token: `bot-${Date.now()}`,
+								token: `bot-${Date.now()}-${seatsRef.current.length}`,
 								ready: true,
 								online: true
 							});
@@ -25626,6 +25965,16 @@ function App() {
 						},
 						onRemoveSeat: (idx) => {
 							if (modeRef.current !== "host" || idx === 0) return;
+							connsRef.current.forEach((info, conn) => {
+								if (info.seat === idx) {
+									sendMsg(conn, {
+										t: "reject",
+										why: "Removed from room by host."
+									});
+									connsRef.current.delete(conn);
+									setTimeout(() => conn.close(), 250);
+								}
+							});
 							seatsRef.current.splice(idx, 1);
 							connsRef.current.forEach((info) => {
 								if (info.seat > idx) info.seat--;
@@ -25752,21 +26101,31 @@ function App() {
 											children: [
 												mode !== "local" && roomCode ? /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 													className: "space-y-1.5 pb-2 border-b border-[var(--border)]",
-													children: [/* @__PURE__ */ import_jsx_runtime.jsx("div", {
-														className: "text-[11px] font-semibold text-[var(--muted)]",
-														children: "Share this game"
-													}), /* @__PURE__ */ import_jsx_runtime.jsxs("div", {
-														className: "flex items-center gap-1.5",
-														children: [/* @__PURE__ */ import_jsx_runtime.jsx("code", {
-															className: "flex-1 min-w-0 truncate px-2 py-1 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono-num text-[11.5px] font-bold",
-															children: roomCode
-														}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
-															type: "button",
-															onClick: () => copyText(`${location.href.split(/[?#]/)[0]}?room=${roomCode}`),
-															className: "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold rounded-md bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer",
-															children: [/* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "w-3 h-3" }), "Copy"]
-														})]
-													})]
+													children: [
+														/* @__PURE__ */ import_jsx_runtime.jsx("div", {
+															className: "text-[11px] font-semibold text-[var(--muted)]",
+															children: "Share this game"
+														}),
+														/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+															className: "flex items-center gap-1.5",
+															children: [/* @__PURE__ */ import_jsx_runtime.jsx("code", {
+																className: "flex-1 min-w-0 truncate px-2 py-1 rounded-md bg-[var(--surface-muted)] border border-[var(--border)] font-mono-num text-[11.5px] font-bold",
+																children: roomCode
+															}), /* @__PURE__ */ import_jsx_runtime.jsxs("button", {
+																type: "button",
+																onClick: () => copyText(`${location.href.split(/[?#]/)[0]}?room=${roomCode}`),
+																className: "inline-flex items-center gap-1 px-2 py-1 text-[11px] font-bold rounded-md bg-[var(--surface-hover)] text-[var(--text)] cursor-pointer",
+																children: [/* @__PURE__ */ import_jsx_runtime.jsx(Copy, { className: "w-3 h-3" }), "Copy"]
+															})]
+														}),
+														/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
+															className: "flex items-center justify-between text-[10.5px] text-[var(--muted)] pt-0.5",
+															children: [/* @__PURE__ */ import_jsx_runtime.jsx("span", { children: "Your ID" }), /* @__PURE__ */ import_jsx_runtime.jsx("code", {
+																className: "font-mono-num font-bold text-[var(--text)]",
+																children: myIdentity.uid
+															})]
+														})
+													]
 												}) : null,
 												/* @__PURE__ */ import_jsx_runtime.jsxs("div", {
 													className: "flex items-center justify-between gap-2 text-[12px]",
@@ -27694,6 +28053,14 @@ import_client.createRoot(document.getElementById("root")).render(/* @__PURE__ */
     margin-block-end: calc(.52cqw * calc(1 - var(--tw-space-y-reverse)));
   }
 
+  .gap-x-1 {
+    column-gap: var(--spacing);
+  }
+
+  .gap-x-1\.5 {
+    column-gap: calc(var(--spacing) * 1.5);
+  }
+
   :where(.-space-x-2 > :not(:last-child)) {
     --tw-space-x-reverse: 0;
     margin-inline-start: calc(calc(var(--spacing) * -2) * var(--tw-space-x-reverse));
@@ -28264,6 +28631,10 @@ import_client.createRoot(document.getElementById("root")).render(/* @__PURE__ */
 
   .pt-0 {
     padding-top: 0;
+  }
+
+  .pt-0\.5 {
+    padding-top: calc(var(--spacing) * .5);
   }
 
   .pt-1 {
@@ -29013,6 +29384,10 @@ import_client.createRoot(document.getElementById("root")).render(/* @__PURE__ */
     opacity: .6;
   }
 
+  .disabled\:opacity-65:disabled {
+    opacity: .65;
+  }
+
   @media (min-width: 440px) {
     .min-\[440px\]\:inline {
       display: inline;
@@ -29126,20 +29501,12 @@ import_client.createRoot(document.getElementById("root")).render(/* @__PURE__ */
       display: none;
     }
 
-    .xl\:grid-cols-\[216px_minmax\(0\,1fr\)_248px\] {
-      grid-template-columns: 216px minmax(0, 1fr) 248px;
-    }
-
     .xl\:grid-cols-\[216px_minmax\(0\,1fr\)_264px\] {
       grid-template-columns: 216px minmax(0, 1fr) 264px;
     }
   }
 
   @media (min-width: 96rem) {
-    .\32 xl\:grid-cols-\[240px_minmax\(0\,1fr\)_268px\] {
-      grid-template-columns: 240px minmax(0, 1fr) 268px;
-    }
-
     .\32 xl\:grid-cols-\[240px_minmax\(0\,1fr\)_272px\] {
       grid-template-columns: 240px minmax(0, 1fr) 272px;
     }
