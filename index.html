@@ -2,6 +2,16 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
+<script>
+(function(){try{
+var q=new URLSearchParams(location.search).get("lite");
+var c=document.createElement("canvas"),gl=c.getContext("webgl"),r="";
+if(gl){var d=gl.getExtension("WEBGL_debug_renderer_info");r=String(gl.getParameter(d?d.UNMASKED_RENDERER_WEBGL:gl.RENDERER));var l=gl.getExtension("WEBGL_lose_context");l&&l.loseContext();}
+var lite=q==="1"||(q!=="0"&&(!gl||/llvmpipe|swiftshader|softpipe|software/i.test(r)||/Linux(?!.*Android)/.test(navigator.userAgent)));
+if(lite)document.documentElement.classList.add("pe-lite");
+}catch(e){}})();
+</script>
+
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <meta name="theme-color" content="#1e1b4b" />
     <meta name="mobile-web-app-capable" content="yes" />
@@ -17433,7 +17443,7 @@ var Board = import_react.memo(({ game, theme, customTileImages, diceValues, dice
 			setVisPos(nextTargets);
 			return;
 		}
-		const STEP_MS = 125;
+		const STEP_MS = 140;
 		nextTargets.forEach((target, pid) => {
 			const prev = targetPosRef.current[pid];
 			if (prev === target) return;
@@ -36305,11 +36315,18 @@ function App() {
 		if (!G) return;
 		const pid = asPid ?? activePlayerId();
 		if (modeRef.current === "client") {
-			if (hostConnRef.current && hostConnRef.current.open) sendMsg(hostConnRef.current, {
-				t: "act",
-				a: action
-			});
-			else toast("Disconnected from host.");
+			const conn = hostConnRef.current;
+			if (conn && conn.open) {
+				const id = ++actSeqRef.current;
+				const attempt = (n) => {
+					if (hostConnRef.current !== conn) return;
+					sendMsg(conn, { t: "act", id, a: action });
+					if (n < 3) pendingActsRef.current.set(id, window.setTimeout(() => attempt(n + 1), 1500));
+					else pendingActsRef.current.delete(id);
+				};
+				attempt(1);
+				if (action.k === "roll") triggerRollAnim(null);
+			} else toast("Disconnected from host.");
 			return;
 		}
 		const err = Engine.act(G, pid, action);
@@ -36324,8 +36341,12 @@ function App() {
 		toast
 	]);
 	const chatEndRef = import_react.useRef(null);
+	const actSeqRef = import_react.useRef(0);
+	const pendingActsRef = import_react.useRef(new Map());
+	const seenActsRef = import_react.useRef(new Set());
 	import_react.useEffect(() => {
-		chatEndRef.current?.scrollIntoView({ block: "end" });
+		const box = chatEndRef.current?.parentElement;
+		if (box) box.scrollTop = box.scrollHeight;
 	}, [chatLines.length]);
 	const addChat = import_react.useCallback((from, text, color) => {
 		setChatLines((prev) => [...prev.slice(-79), {
@@ -36591,6 +36612,12 @@ function App() {
 				seat.ready = !!m.v;
 				broadcastHost();
 			} else if (m.t === "act" && gameRef.current) {
+				if (m.id !== void 0) {
+					const key = `${conn.id}:${m.id}`;
+					sendMsg(conn, { t: "ack", id: m.id });
+					if (seenActsRef.current.has(key)) return broadcastHost();
+					seenActsRef.current.add(key);
+				}
 				const err = Engine.act(gameRef.current, info.seat, m.a);
 				if (err) sendMsg(conn, {
 					t: "error",
@@ -36778,7 +36805,10 @@ function App() {
 			onMessage: (m) => {
 				if (modeRef.current !== "client" || codeRef.current !== room) return;
 				lastSeenRef.current = Date.now();
-				if (m.t === "theme") {
+				if (m.t === "ack") {
+					window.clearTimeout(pendingActsRef.current.get(m.id));
+					pendingActsRef.current.delete(m.id);
+				} else if (m.t === "theme") {
 					const nextTheme = m.theme;
 					if (nextTheme === "cars" || nextTheme === "anime" || nextTheme === "heroes" || nextTheme === "festival") setTheme(nextTheme);
 				} else if (m.t === "avatars") {
@@ -43771,7 +43801,46 @@ body[data-theme="heroes"] .pe-board-grid {
   }
 }
 /*$vite$:1*/</style>
-  <script src="/_aistudio-iframe.js?v=b4dec409"></script></head>
+  <script src="/_aistudio-iframe.js?v=b4dec409"></script><style id="pe-glass-finish">
+/* soft glass finish. Live blur is used only on a few still panels, never on the 40 tiles */
+.pe-rtile,.pe-board-center{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.pe-board-glow-a,.pe-board-glow-b{display:none}
+.pe-board-outer{width:100%;max-width:max(520px,calc(100vh - 66px));margin-inline:auto}
+.pe-board-grid{gap:.42cqw!important;padding:.7cqw!important;border-radius:2.4cqw!important}
+.pe-rtile{border-radius:1.35cqw!important;border:1px solid #ffffff26!important;box-shadow:inset 0 1px 0 #ffffff3d,inset 0 -1.6cqw 2.4cqw #00000030;transition:transform .18s cubic-bezier(.2,.9,.3,1.4),border-color .18s}
+.pe-rtile:not(.corner)::after{content:"";position:absolute;inset:0;border-radius:inherit;pointer-events:none;background:radial-gradient(120% 60% at 20% 0%,#ffffff2b,transparent 60%),radial-gradient(70% 55% at 85% 100%,color-mix(in srgb,var(--group-color) 45%,transparent),transparent 75%)}
+.pe-rtile:hover{transform:translateY(-.35cqw) scale(1.045);border-color:#ffffff80!important;z-index:15}
+.pe-rname{font-size:clamp(9.5px,1.34cqw,17px)!important;letter-spacing:-.035em!important;line-height:1.08!important;position:relative;z-index:1}
+.pe-rtile.rs1 .pe-rname,.pe-rtile.rs3 .pe-rname{writing-mode:horizontal-tb!important;white-space:normal!important;display:-webkit-box!important;-webkit-line-clamp:3!important;overflow-wrap:anywhere;max-width:100%;font-size:clamp(9.5px,1.15cqw,16px)!important}
+.pe-rtile.rs1 .pe-rbody{flex-direction:column!important;padding:0 24% 0 1.3cqw!important}
+.pe-rtile.rs3 .pe-rbody{flex-direction:column!important;padding:0 1.3cqw 0 24%!important}
+.pe-rtile.rs1 .pe-rbar,.pe-rtile.rs3 .pe-rbar{width:24%!important;position:absolute;top:0;bottom:0}
+.pe-rtile.rs1 .pe-rbar{right:0}.pe-rtile.rs3 .pe-rbar{left:0}
+.pe-rtile.rs0 .pe-rbody,.pe-rtile.rs2 .pe-rbody{padding-inline:1px!important}
+.pe-rprice{font-size:clamp(10px,1.45cqw,15px)!important;position:relative;z-index:1}
+.pe-rbar{position:relative;z-index:1}
+.pe-rflag{width:4.5cqw!important;height:4.5cqw!important;min-width:28px!important;min-height:28px!important;border:.22cqw solid #ffffffd9}
+.pe-rtile.rs0 .pe-rflag{bottom:-1.9cqw!important}.pe-rtile.rs2 .pe-rflag{top:-1.9cqw!important}
+.pe-rtile.rs1 .pe-rflag{left:-3.4cqw!important}.pe-rtile.rs3 .pe-rflag{right:-3.4cqw!important}
+.pe-start-label{font-size:2.5cqw!important}.pe-corner-title{font-size:1.6cqw!important}
+.pe-board-center{border-radius:2cqw!important;background-image:radial-gradient(60% 45% at 50% 38%,color-mix(in srgb,var(--accent) 20%,transparent),transparent 75%)!important}
+main section,aside>section,aside>div.rounded-xl,header+* .rounded-xl{border-radius:20px!important;box-shadow:inset 0 1px 0 #ffffff1f,0 10px 30px #00000038!important}
+aside section,aside>div.rounded-xl{-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px)}
+button{transition:transform .14s cubic-bezier(.2,.9,.3,1.4),background-color .15s,border-color .15s}
+button:not(:disabled):not(.pe-rtile):active{transform:scale(.95)}
+.pe-btn-primary{border-radius:999px!important}
+aside .truncate{font-size:15px}
+.pe-figure-token{transition:left .14s linear,top .14s linear!important;will-change:transform}
+.pe-figure-token.hop{animation:.14s cubic-bezier(.3,0,.3,1) both peFigureHop!important}
+.pe-figure-token.land{animation:.42s cubic-bezier(.22,1.6,.36,1) both peFigureLand!important}
+/* lite mode: no blur, no endless animation */
+.pe-lite *,.pe-lite *::before{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
+.pe-lite .pe-aura-ring,.pe-lite .animate-pulse{animation:none!important}
+.pe-lite .pe-confetti-piece,.pe-lite .pe-shockwave{display:none!important}
+.pe-lite .pe-rtile,.pe-lite .pe-rflag{box-shadow:none!important}
+@media (prefers-reduced-motion:reduce){.pe-aura-ring{animation:none!important}}
+</style>
+</head>
   <body data-theme="cars">
     <div id="root"></div>
   </body>
