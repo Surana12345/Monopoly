@@ -17250,11 +17250,11 @@ function tileSide(i) {
 	if (i <= 30) return 2;
 	return 3;
 }
-var CORNER_FR = 1.32;
-var GRID_TOTAL_FR = 11.64;
+var CORNER_FR = 1.6;
+var GRID_TOTAL_FR = 12.2;
 function trackCenter(k) {
 	if (k === 0) return CORNER_FR * .5 / GRID_TOTAL_FR * 100;
-	if (k === 10) return 10.98 / GRID_TOTAL_FR * 100;
+	if (k === 10) return (GRID_TOTAL_FR - CORNER_FR * .5) / GRID_TOTAL_FR * 100;
 	return (CORNER_FR + (k - 1) + .5) / GRID_TOTAL_FR * 100;
 }
 function tokenCoords(tileIdx, idxInGroup, groupLen, jailed) {
@@ -43833,6 +43833,26 @@ aside .truncate{font-size:15px}
 .pe-figure-token{transition:left .14s linear,top .14s linear!important;will-change:transform}
 .pe-figure-token.hop{animation:.14s cubic-bezier(.3,0,.3,1) both peFigureHop!important}
 .pe-figure-token.land{animation:.42s cubic-bezier(.22,1.6,.36,1) both peFigureLand!important}
+/* board: tall edge tiles, side names turned, price on the outer edge, flags toward the centre */
+.pe-board-grid{grid-template-rows:1.6fr repeat(9,1fr) 1.6fr!important;grid-template-columns:1.6fr repeat(9,1fr) 1.6fr!important;gap:.3cqw!important;padding:.45cqw!important}
+.pe-board-outer{max-width:calc(100vh - 56px)!important}
+@media (min-width:1280px){main .grid.items-start{grid-template-columns:196px minmax(0,1fr) 270px!important}}
+.pe-rtile{border-radius:.9cqw!important}
+.pe-rtile.rs1 .pe-rname,.pe-rtile.rs3 .pe-rname{writing-mode:vertical-rl!important;white-space:nowrap!important;display:block!important;-webkit-line-clamp:unset!important;overflow-wrap:normal;max-height:100%;letter-spacing:-.05em!important;text-align:center;font-size:clamp(9px,1.25cqw,18px)!important}
+.pe-rtile.rs1 .pe-rbody,.pe-rtile.rs3 .pe-rbody{padding-block:0!important}
+.pe-rtile.rs1 .pe-rname{transform:rotate(180deg)}
+.pe-rtile.rs1 .pe-rbody{flex-direction:row-reverse!important;gap:.25cqw!important;padding:0 27% 0 1.6cqw!important}
+.pe-rtile.rs3 .pe-rbody{flex-direction:row!important;gap:.25cqw!important;padding:0 1.6cqw 0 27%!important}
+.pe-rtile.rs1 .pe-rbar,.pe-rtile.rs3 .pe-rbar{width:27%!important}
+.pe-rtile.rs0 .pe-rname,.pe-rtile.rs2 .pe-rname{font-size:clamp(9.5px,1.35cqw,18px)!important}
+.pe-rprice{background:#ffffff2b!important;color:#fff!important;box-shadow:none!important;border-radius:.55cqw!important;font-size:clamp(10px,1.35cqw,17px)!important}
+.pe-ricon svg{width:2.8cqw!important;height:2.8cqw!important}
+.pe-rflag{width:4.6cqw!important;height:4.6cqw!important}
+.pe-rtile.rs0 .pe-rflag{bottom:-2.1cqw!important}.pe-rtile.rs2 .pe-rflag{top:-2.1cqw!important}
+.pe-rtile.rs1 .pe-rflag{left:-2.3cqw!important}.pe-rtile.rs3 .pe-rflag{right:-2.3cqw!important}
+/* bigger dice and playing pieces */
+.pe-dice3d-row{--die-size:13cqw!important;gap:3cqw!important}
+.pe-figure-token{width:6.6cqw!important;height:7.4cqw!important;min-width:38px!important;min-height:44px!important}
 /* lite mode: no blur, no endless animation */
 .pe-lite *,.pe-lite *::before{-webkit-backdrop-filter:none!important;backdrop-filter:none!important}
 .pe-lite .pe-aura-ring,.pe-lite .animate-pulse{animation:none!important}
